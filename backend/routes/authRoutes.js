@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
@@ -57,25 +58,28 @@ router.post("/login", async (req, res) => {
 
 // ── FORGOT PASSWORD - Send OTP ─────────────────────────────
 router.post("/forgot-password", async (req, res) => {
+  const cleanEmail = req.body.email?.trim();
   try {
-    const { email } = req.body;
-    if (!email) return res.status(400).json({ message: "Email is required" });
+    if (!cleanEmail) return res.status(400).json({ message: "Email is required" });
 
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email: cleanEmail });
     if (!user) return res.status(404).json({ message: "No account found with this email" });
 
-    // Generate 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate cryptographically random 6-digit OTP
+    const otp = crypto.randomInt(100000, 1000000).toString();
 
     // Delete any existing OTP for this email, then save fresh one
-    await OtpToken.deleteMany({ email });
-    await OtpToken.create({ email, otp });
+    await OtpToken.deleteMany({ email: cleanEmail });
+    await OtpToken.create({ email: cleanEmail, otp });
 
     // Send OTP via email
-    await sendOTPEmail(email, otp);
+    await sendOTPEmail(cleanEmail, otp);
 
     res.json({ message: "OTP sent to your email" });
   } catch (err) {
+    if (cleanEmail) {
+      await OtpToken.deleteMany({ email: cleanEmail }).catch(() => {});
+    }
     console.error("Forgot password error:", err.message);
     res.status(500).json({ message: "Failed to send OTP. Please try again.", error: err.message });
   }
@@ -84,12 +88,13 @@ router.post("/forgot-password", async (req, res) => {
 // ── VERIFY OTP ─────────────────────────────────────────────
 router.post("/verify-otp", async (req, res) => {
   try {
-    const { email, otp } = req.body;
-    if (!email || !otp) return res.status(400).json({ message: "Email and OTP are required" });
+    const cleanEmail = req.body.email?.trim();
+    const cleanOtp = String(req.body.otp || "").trim();
+    if (!cleanEmail || !cleanOtp) return res.status(400).json({ message: "Email and OTP are required" });
 
-    const record = await OtpToken.findOne({ email });
+    const record = await OtpToken.findOne({ email: cleanEmail });
     if (!record) return res.status(400).json({ message: "OTP has expired or was never requested. Please request a new one." });
-    if (record.otp !== otp) return res.status(400).json({ message: "Invalid OTP" });
+    if (record.otp !== cleanOtp) return res.status(400).json({ message: "Invalid OTP" });
 
     res.json({ message: "OTP verified successfully" });
   } catch (err) {
@@ -100,19 +105,21 @@ router.post("/verify-otp", async (req, res) => {
 // ── RESET PASSWORD ─────────────────────────────────────────
 router.post("/reset-password", async (req, res) => {
   try {
-    const { email, otp, newPassword } = req.body;
-    if (!email || !otp || !newPassword)
+    const cleanEmail = req.body.email?.trim();
+    const cleanOtp = String(req.body.otp || "").trim();
+    const { newPassword } = req.body;
+    if (!cleanEmail || !cleanOtp || !newPassword)
       return res.status(400).json({ message: "All fields are required" });
 
-    const record = await OtpToken.findOne({ email });
+    const record = await OtpToken.findOne({ email: cleanEmail });
     if (!record) return res.status(400).json({ message: "OTP has expired. Please request a new one." });
-    if (record.otp !== otp) return res.status(400).json({ message: "Invalid OTP" });
+    if (record.otp !== cleanOtp) return res.status(400).json({ message: "Invalid OTP" });
 
     const hashed = await bcrypt.hash(newPassword, 10);
-    await User.findOneAndUpdate({ email }, { password: hashed });
+    await User.findOneAndUpdate({ email: cleanEmail }, { password: hashed });
 
     // Delete OTP after successful use
-    await OtpToken.deleteMany({ email });
+    await OtpToken.deleteMany({ email: cleanEmail });
 
     res.json({ message: "Password reset successfully" });
   } catch (err) {
